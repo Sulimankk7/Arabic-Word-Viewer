@@ -337,62 +337,50 @@ The source code is organized into reusable components, composables, utilities, t
 ### Directory Structure
 
 ```text
-arabic-word-viewer/
-│
+Arabic-Word-Viewer-main/
 ├── public/
 │   └── favicon.svg
-│
 ├── sample_word_folder/
 │   └── Arabic_Word_Viewer_Test_Document.docx
-│
 ├── src/
 │   ├── components/
 │   │   ├── document/
 │   │   │   └── DocumentViewer.vue
-│   │   │
 │   │   ├── layout/
 │   │   │   ├── AppHeader.vue
 │   │   │   └── SettingsMenu.vue
-│   │   │
 │   │   ├── ui/
 │   │   │   ├── BaseButton.vue
 │   │   │   └── StatusMessage.vue
-│   │   │
 │   │   └── upload/
 │   │       └── FileUploadArea.vue
-│   │
 │   ├── composables/
 │   │   ├── useDocumentLayout.ts
 │   │   ├── useDocxDocument.ts
 │   │   ├── useFileUpload.ts
 │   │   ├── useLocale.ts
 │   │   └── useTheme.ts
-│   │
 │   ├── constants/
 │   │   └── file.ts
-│   │
 │   ├── styles/
 │   │   ├── global.css
 │   │   ├── index.css
 │   │   ├── themes.css
 │   │   ├── tokens.css
 │   │   └── typography.css
-│   │
 │   ├── types/
 │   │   ├── document.ts
 │   │   ├── file.ts
 │   │   └── ui.ts
-│   │
 │   ├── utils/
 │   │   ├── docxConverter.ts
 │   │   ├── fileReader.ts
 │   │   ├── fileSize.ts
 │   │   ├── fileValidation.ts
 │   │   └── htmlSanitizer.ts
-│   │
 │   ├── App.vue
 │   └── main.ts
-│
+├── .gitignore
 ├── DESIGN_SYSTEM.md
 ├── index.html
 ├── package.json
@@ -508,9 +496,3 @@ The following features are outside the project scope:
 The application displays supported document content converted by Mammoth.js. Some advanced Word formatting may not be preserved exactly.
 
 ---
-
-## 13. License
-
-This project was developed as part of a student field training assignment.
-
-The project uses open-source libraries and tools for document processing and frontend development.
