@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light;
+
+  --color-background: var(--color-neutral-0);
+  --color-surface: var(--color-neutral-50);
+  --color-elevated: var(--color-neutral-0);
+  --color-primary-text: var(--color-brand-navy);
+  --color-secondary-text: var(--color-neutral-500);
+  --color-border: var(--color-neutral-200);
+  --color-primary: var(--color-brand-primary);
+  --color-primary-hover: var(--color-green-600);
+  --color-on-primary: var(--color-brand-navy);
+  --color-error: var(--color-red-600);
+  --color-success: var(--color-green-700);
+  --color-scrollbar-track: var(--color-neutral-50);
+  --color-scrollbar-thumb: var(--color-neutral-400);
+  --color-scrollbar-thumb-hover: var(--color-neutral-500);
+  --shadow-menu: var(--shadow-menu-light);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-background: var(--color-brand-navy);
+  --color-surface: var(--color-navy-700);
+  --color-elevated: var(--color-navy-800);
+  --color-primary-text: var(--color-neutral-50);
+  --color-secondary-text: var(--color-neutral-400);
+  --color-border: var(--color-neutral-700);
+  --color-primary: var(--color-brand-primary);
+  --color-primary-hover: var(--color-green-500);
+  --color-on-primary: var(--color-brand-navy);
+  --color-error: var(--color-red-300);
+  --color-success: var(--color-brand-primary);
+  --color-scrollbar-track: var(--color-navy-800);
+  --color-scrollbar-thumb: var(--color-neutral-400);
+  --color-scrollbar-thumb-hover: var(--color-brand-primary);
+  --color-focus: var(--color-focus-dark);
+  --shadow-menu: var(--shadow-menu-dark);
+}
