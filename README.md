@@ -122,7 +122,7 @@ git clone https://github.com/Sulimankk7/Arabic-Word-Viewer.git
 ### Step 2: Navigate to the Project Directory
 
 ```bash
-cd Arabic-Word-Viewer
+cd Arabic-Word-Viewer-main
 ```
 
 ### Step 3: Install Dependencies
