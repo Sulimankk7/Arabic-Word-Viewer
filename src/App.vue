@@ -26,7 +26,8 @@ const {
 } = useFileUpload()
 const {
   status: documentStatus,
-  sanitizedHtml,
+  renderedHtml,
+  canonicalDocument,
   hasWarnings,
   errorCode: documentErrorCode,
   loadDocument,
@@ -154,7 +155,9 @@ function handleDividerKeydown(event: KeyboardEvent): void {
       <DocumentViewer
         :copy="copy"
         :status="documentStatus"
-        :sanitized-html="sanitizedHtml"
+        :sanitized-html="renderedHtml"
+        :document-direction="canonicalDocument?.direction ?? 'auto'"
+        :document-language="canonicalDocument?.language ?? 'und'"
         :warning-message="documentWarningMessage"
         :error-message="documentErrorMessage"
       />

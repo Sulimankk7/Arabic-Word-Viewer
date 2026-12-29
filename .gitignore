@@ -43,3 +43,18 @@ coverage/
 
 # TypeScript
 *.tsbuildinfo
+
+# Historical audit and local QA artifacts
+CURRENT_PROJECT_ARCHITECTURE_AUDIT.md
+QA/Phase7/Report.md
+QA/Phase7.1/Report.md
+QA/Phase7/Evidence/
+QA/Phase7/Fixtures/
+QA/Phase7/Diagnostics/
+QA/Phase7/SourcePDFs/
+QA/Phase7/scripts/
+QA/Phase7.1/Evidence/
+
+# Superseded manual Phase 2 sample documents
+sample_word_folder/Phase2_Table_Only.docx
+sample_word_folder/Phase2_Tables_Representative.docx

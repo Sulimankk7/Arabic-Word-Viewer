@@ -1,10 +1,28 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref, watch } from 'vue'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
+import { Extension, mergeAttributes, Node } from '@tiptap/core'
+import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
+import Link from '@tiptap/extension-link'
+import type { DocumentDirection } from '../../types/canonicalDocument'
 import type { DocumentViewStatus } from '../../types/document'
 import type { UiCopy } from '../../types/ui'
+import {
+  InlineTextMetadata,
+  ReadOnlyImage,
+  ReadOnlyStrikethrough,
+  ReadOnlySubscript,
+  ReadOnlySuperscript,
+  ReadOnlyTable,
+  ReadOnlyTableCell,
+  ReadOnlyTableRow,
+  ReadOnlyUnderline,
+} from './tableExtensions'
+import { ReadOnlyDocumentNote, ReadOnlyDocumentNotes, ReadOnlyNoteReference } from './noteExtensions'
+import { isSafeHyperlink } from '../../utils/documentSecurity'
 import StatusMessage from '../ui/StatusMessage.vue'
+import MathEquationNodeView from './MathEquationNodeView.vue'
 
 const props = defineProps<{
   copy: UiCopy
@@ -12,9 +30,139 @@ const props = defineProps<{
   sanitizedHtml: string | null
   warningMessage: string | null
   errorMessage: string | null
+  documentDirection: DocumentDirection
+  documentLanguage: string
 }>()
 
 const renderFailed = ref(false)
+
+const BookmarkId = Extension.create({
+  name: 'bookmarkId',
+  addGlobalAttributes() {
+    return [{
+      types: ['paragraph', 'heading', 'tableCell', 'tableHeader'],
+      attributes: {
+        bookmarkId: {
+          default: null,
+          parseHTML: (element: HTMLElement) => element.getAttribute('id'),
+          renderHTML: (attributes: Record<string, unknown>) => attributes['bookmarkId']
+            ? { id: String(attributes['bookmarkId']) }
+            : {},
+        },
+      },
+    }]
+  },
+})
+
+function createEquationNode(name: 'inlineEquation' | 'blockEquation', display: 'inline' | 'block') {
+  const tag = display === 'inline' ? 'span' : 'div'
+  return Node.create({
+    name,
+    group: display === 'inline' ? 'inline' : 'block',
+    inline: display === 'inline',
+    atom: true,
+    selectable: false,
+    addAttributes() {
+      return {
+        latex: {
+          default: '',
+          parseHTML: (element: HTMLElement) => element.getAttribute('data-latex') ?? '',
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const value = attributes['latex']
+            return typeof value === 'string' && value.length <= 10_000 ? { 'data-latex': value } : { 'data-latex': '' }
+          },
+        },
+        equationId: {
+          default: null,
+          parseHTML: (element: HTMLElement) => {
+            const value = element.getAttribute('data-awv-equation-id')
+            return value && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/.test(value) ? value : null
+          },
+          renderHTML: (attributes: Record<string, unknown>) =>
+            typeof attributes['equationId'] === 'string'
+              ? { 'data-awv-equation-id': attributes['equationId'] }
+              : {},
+        },
+        equationSourceFormat: {
+          default: 'latex',
+          parseHTML: (element: HTMLElement) => element.getAttribute('data-awv-equation-source-format') === 'omml' ? 'omml' : 'latex',
+          renderHTML: (attributes: Record<string, unknown>) => attributes['equationSourceFormat'] === 'omml'
+            ? { 'data-awv-equation-source-format': 'omml' }
+            : {},
+        },
+        originalOmml: {
+          default: null,
+          parseHTML: (element: HTMLElement) => {
+            if (element.getAttribute('data-awv-equation-source-format') !== 'omml') return null
+            const source = element.getAttribute('data-awv-omml-source')
+            return source && source.length <= 10_000 ? source : null
+          },
+          renderHTML: (attributes: Record<string, unknown>) => {
+            const source = attributes['originalOmml']
+            return attributes['equationSourceFormat'] === 'omml' && typeof source === 'string' && source.length <= 10_000
+              ? { 'data-awv-omml-source': source }
+              : {}
+          },
+        },
+      }
+    },
+    parseHTML() {
+      return [{ tag: `${tag}[data-awv-equation="${display}"]` }]
+    },
+    renderHTML({ HTMLAttributes }) {
+      return [tag, mergeAttributes(HTMLAttributes, { 'data-awv-equation': display, dir: 'ltr' })]
+    },
+    addNodeView() {
+      return VueNodeViewRenderer(MathEquationNodeView)
+    },
+  })
+}
+
+function handleViewerClick(event: MouseEvent, editorRoot: HTMLElement): boolean {
+  const target = event.target
+  if (!(target instanceof Element)) return false
+  const anchor = target.closest('a[href]')
+  if (!(anchor instanceof HTMLAnchorElement) || !editorRoot.contains(anchor)) return false
+  const href = anchor.getAttribute('href')
+  if (!href?.startsWith('#') || href.length < 2) return false
+
+  event.preventDefault()
+  let id: string
+  try {
+    id = decodeURIComponent(href.slice(1))
+  } catch {
+    return true
+  }
+  const bookmark = Array.from(editorRoot.querySelectorAll<HTMLElement>('[id]')).find((element) => element.id === id)
+  // Keep the address bar in sync without allowing native fragment scrolling to pick a different scroller.
+  window.history.replaceState(window.history.state, '', href)
+  if (!bookmark) return true
+
+  // Only select a scrollable ancestor inside this viewer. In split layout this is
+  // .document-viewer__page; in stacked layout the document viewport is the scroller.
+  let container: HTMLElement | null = editorRoot
+  while (container && !container.classList.contains('document-viewer')) {
+    const overflowY = window.getComputedStyle(container).overflowY
+    if ((overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay')
+      && container.scrollHeight > container.clientHeight) {
+      const containerBounds = container.getBoundingClientRect()
+      const targetBounds = bookmark.getBoundingClientRect()
+      container.scrollTo({
+        top: container.scrollTop + targetBounds.top - containerBounds.top - container.clientTop,
+        behavior: 'smooth',
+      })
+      return true
+    }
+    container = container.parentElement
+  }
+
+  const scrollRoot = document.scrollingElement
+  if (scrollRoot) {
+    const targetBounds = bookmark.getBoundingClientRect()
+    window.scrollTo({ top: scrollRoot.scrollTop + targetBounds.top, behavior: 'smooth' })
+  }
+  return true
+}
 
 onErrorCaptured(() => {
   renderFailed.value = true
@@ -25,33 +173,70 @@ const editor = useEditor({
   extensions: [
     StarterKit.configure({
       heading: { levels: [1, 2, 3, 4, 5, 6] },
-      blockquote: false,
-      bulletList: false,
+      blockquote: {},
+      bulletList: {},
       code: false,
       codeBlock: false,
       horizontalRule: false,
       link: false,
-      orderedList: false,
+      orderedList: {},
       strike: false,
       underline: false,
     }),
+    Link.configure({
+      openOnClick: true,
+      autolink: false,
+      linkOnPaste: false,
+      protocols: ['http', 'https', 'mailto'],
+      isAllowedUri: (url) => isSafeHyperlink(url),
+      HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' },
+    }),
+    BookmarkId,
+    createEquationNode('inlineEquation', 'inline'),
+    createEquationNode('blockEquation', 'block'),
+    ReadOnlyTable,
+    ReadOnlyTableRow,
+    ReadOnlyTableCell,
+    InlineTextMetadata,
+    ReadOnlyUnderline,
+    ReadOnlyStrikethrough,
+    ReadOnlySuperscript,
+    ReadOnlySubscript,
+    ReadOnlyImage,
+    ReadOnlyNoteReference,
+    ReadOnlyDocumentNotes,
+    ReadOnlyDocumentNote,
   ],
   content: props.sanitizedHtml ?? '',
   editable: false,
   editorProps: {
     attributes: {
-      dir: 'rtl',
-      lang: 'ar',
+      dir: props.documentDirection,
+      lang: props.documentLanguage,
       class: 'document-viewer__content',
       'aria-label': props.copy.emptyHeading,
+    },
+    handleDOMEvents: {
+      click: (view, event) => handleViewerClick(event, view.dom),
     },
   },
 })
 
 watch(
-  [editor, () => props.sanitizedHtml],
-  ([currentEditor, html]) => {
-    currentEditor?.commands.setContent(html ?? '', { emitUpdate: false })
+  [editor, () => props.sanitizedHtml, () => props.documentDirection, () => props.documentLanguage],
+  ([currentEditor, html, direction, language]) => {
+    if (!currentEditor) return
+    currentEditor.setOptions({
+      editorProps: {
+        ...currentEditor.options.editorProps,
+        attributes: {
+          ...currentEditor.options.editorProps?.attributes,
+          dir: direction,
+          lang: language,
+        },
+      },
+    })
+    currentEditor.commands.setContent(html ?? '', { emitUpdate: false })
   },
   { immediate: true },
 )
@@ -107,6 +292,7 @@ watch(
   padding: var(--space-6);
   background: var(--color-elevated);
   color: var(--color-primary-text);
+  overflow-x: auto;
 }
 
 .document-viewer__empty {
@@ -148,16 +334,203 @@ watch(
   font-size: var(--font-size-small);
 }
 
+.document-viewer__editor {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
 .document-viewer__editor :deep(.document-viewer__content) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: clamp(14.5rem, 18vw, 18rem);
-  direction: rtl;
   color: var(--color-primary-text);
-  font-family: var(--font-family-arabic);
+  font-family: inherit;
   font-size: var(--font-size-body);
   line-height: var(--line-height-relaxed);
-  text-align: right;
+  text-align: start;
   overflow-wrap: anywhere;
   outline: none;
+}
+
+.document-viewer__editor :deep(.document-table) {
+  width: 100%;
+  min-width: max-content;
+  margin-block: var(--space-4);
+  border-collapse: collapse;
+  color: inherit;
+  text-align: start;
+}
+
+.document-viewer__editor :deep(.document-table th),
+.document-viewer__editor :deep(.document-table td) {
+  min-width: 5rem;
+  border: var(--border-width-default) solid var(--color-border);
+  padding: var(--space-2) var(--space-3);
+  vertical-align: top;
+}
+
+.document-viewer__editor :deep(.document-image) {
+  display: inline-block;
+  width: auto;
+  height: auto;
+  max-width: min(100%, 32rem);
+  max-height: 20rem;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
+.document-viewer__editor :deep(.document-equation) {
+  display: inline;
+  margin-inline: 0.18em;
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.document-viewer__editor :deep(.document-equation .katex) {
+  font-size: 1.35em;
+}
+
+.document-viewer__editor :deep(.document-equation--block) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-block: var(--space-4);
+  padding-block: var(--space-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.document-viewer__editor :deep(.document-equation--block .document-equation__rendered) {
+  display: block;
+  min-width: max-content;
+}
+
+.document-viewer__editor :deep(.document-equation--block .katex) {
+  font-size: 1.5em;
+}
+
+.document-viewer__editor :deep(.document-equation--block .katex-display) {
+  margin: 0;
+}
+
+.document-viewer__editor :deep(a) {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.document-viewer__editor :deep(.document-note-reference) {
+  display: inline;
+  margin-inline-start: 0.12em;
+  color: var(--color-primary);
+  font-size: 0.75em;
+  line-height: 0;
+  vertical-align: super;
+  unicode-bidi: isolate;
+}
+
+.document-viewer__editor :deep(.document-note-reference__link) {
+  display: inline-block;
+  padding-inline: 0.12em;
+  border-radius: 3px;
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+}
+
+.document-viewer__editor :deep(.document-note-reference__link:hover),
+.document-viewer__editor :deep(.document-note-reference__link:focus-visible) {
+  background: var(--color-surface);
+  text-decoration: underline;
+}
+
+.document-viewer__editor :deep(.document-note-reference--missing) {
+  color: var(--color-secondary-text);
+}
+
+.document-viewer__editor :deep(.document-note-reference__missing) {
+  font-weight: var(--font-weight-semibold);
+}
+
+.document-viewer__editor :deep(.document-notes) {
+  margin-block-start: var(--space-6);
+  border-block-start: var(--border-width-default) solid var(--color-border);
+  padding-block-start: var(--space-4);
+}
+
+.document-viewer__editor :deep(.document-notes + .document-notes) {
+  margin-block-start: var(--space-5);
+}
+
+.document-viewer__editor :deep(.document-notes__list) {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.document-viewer__editor :deep(.document-note) {
+  display: grid;
+  grid-template-columns: minmax(6.5rem, auto) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  align-items: start;
+  border: var(--border-width-default) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+}
+
+.document-viewer__editor :deep(.document-note__label) {
+  color: var(--color-secondary-text);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-relaxed);
+  text-align: start;
+  white-space: nowrap;
+}
+
+.document-viewer__editor :deep(.document-note__backlink) {
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+}
+
+.document-viewer__editor :deep(.document-note__backlink:hover),
+.document-viewer__editor :deep(.document-note__backlink:focus-visible) {
+  text-decoration: underline;
+}
+
+.document-viewer__editor :deep(.document-note__content) {
+  min-width: 0;
+}
+
+.document-viewer__editor :deep(.document-note__content p:last-child) {
+  margin-block-end: 0;
+}
+
+.document-viewer__editor :deep(.document-note__content .document-table) {
+  margin-block: var(--space-2);
+}
+
+.document-viewer__editor :deep(.document-note__content .document-equation--block) {
+  margin-block: var(--space-2);
+}
+
+@media (max-width: 40rem) {
+  .document-viewer__editor :deep(.document-note) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.document-viewer__editor :deep(.document-table th) {
+  background: var(--color-surface);
+  font-weight: var(--font-weight-semibold);
+}
+
+.document-viewer__editor :deep(.document-table p:last-child) {
+  margin-block-end: 0;
 }
 
 .document-viewer__editor :deep(.document-viewer__content h1),

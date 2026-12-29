@@ -77,7 +77,7 @@ export const uiCopy: Record<Locale, UiCopy> = {
       unexpected: 'حدث خطأ غير متوقع أثناء فتح الملف.',
     },
     documentErrorTitle: 'تعذر عرض المستند',
-    documentConversionWarning: 'تم عرض المحتوى المتاح، وقد تم تجاهل بعض العناصر غير المدعومة.',
+    documentConversionWarning: 'تم عرض المحتوى المتاح، وقد حُذفت بعض تفاصيل المستند أو الجداول غير المدعومة.',
     documentErrors: {
       'conversion-failed': 'تعذر تحويل المستند. تأكد من أن ملف DOCX غير تالف.',
       'empty-content': 'لا يحتوي المستند على محتوى قابل للعرض.',
@@ -121,7 +121,7 @@ export const uiCopy: Record<Locale, UiCopy> = {
       unexpected: 'An unexpected error occurred while opening the file.',
     },
     documentErrorTitle: 'Could not display the document',
-    documentConversionWarning: 'Available content is shown; some unsupported elements were omitted.',
+    documentConversionWarning: 'Available content is shown; some unsupported document or table details were omitted.',
     documentErrors: {
       'conversion-failed': 'Could not convert the document. The DOCX file may be corrupted.',
       'empty-content': 'The document does not contain any displayable content.',
