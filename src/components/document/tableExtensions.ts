@@ -1,5 +1,6 @@
 import { Mark, mergeAttributes, Node } from '@tiptap/core'
 import { imageMimeTypeFromDataUrl } from '../../utils/documentSecurity'
+import { parseAlignmentValue, parseDirectionValue } from './directionExtensions'
 
 function parseSpan(value: string | null): number {
   const span = Number(value)
@@ -16,12 +17,23 @@ export const ReadOnlyTable = Node.create({
     return {
       direction: {
         default: null,
-        parseHTML: (element: HTMLElement) => {
-          const value = element.getAttribute('dir')
-          return value === 'rtl' || value === 'ltr' || value === 'auto' ? value : null
+        parseHTML: (element: HTMLElement) => parseDirectionValue(element.getAttribute('dir')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const value = typeof attributes['direction'] === 'string'
+            ? parseDirectionValue(attributes['direction'])
+            : null
+          return value ? { dir: value } : {}
         },
-        renderHTML: (attributes: Record<string, unknown>) =>
-          typeof attributes['direction'] === 'string' ? { dir: attributes['direction'] } : {},
+      },
+      alignment: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseAlignmentValue(element.getAttribute('data-awv-align')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const value = typeof attributes['alignment'] === 'string'
+            ? parseAlignmentValue(attributes['alignment'])
+            : null
+          return value ? { 'data-awv-align': value } : {}
+        },
       },
       language: {
         default: null,
@@ -82,12 +94,23 @@ export const ReadOnlyTableCell = Node.create({
       },
       direction: {
         default: null,
-        parseHTML: (element: HTMLElement) => {
-          const value = element.getAttribute('dir')
-          return value === 'rtl' || value === 'ltr' || value === 'auto' ? value : null
+        parseHTML: (element: HTMLElement) => parseDirectionValue(element.getAttribute('dir')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const value = typeof attributes['direction'] === 'string'
+            ? parseDirectionValue(attributes['direction'])
+            : null
+          return value ? { dir: value } : {}
         },
-        renderHTML: (attributes: Record<string, unknown>) =>
-          typeof attributes['direction'] === 'string' ? { dir: attributes['direction'] } : {},
+      },
+      alignment: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseAlignmentValue(element.getAttribute('data-awv-align')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const value = typeof attributes['alignment'] === 'string'
+            ? parseAlignmentValue(attributes['alignment'])
+            : null
+          return value ? { 'data-awv-align': value } : {}
+        },
       },
       language: {
         default: null,
@@ -115,10 +138,7 @@ export const InlineTextMetadata = Mark.create({
       lang: { default: null },
       dir: {
         default: null,
-        parseHTML: (element: HTMLElement) => {
-          const value = element.getAttribute('dir')
-          return value === 'rtl' || value === 'ltr' || value === 'auto' ? value : null
-        },
+        parseHTML: (element: HTMLElement) => parseDirectionValue(element.getAttribute('dir')),
       },
     }
   },

@@ -1,5 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import type { CanonicalDocument } from '../types/canonicalDocument'
+import type { ExtractedTrackChanges } from '../types/trackChanges'
 import type { ImportedNoteContent } from '../utils/canonicalDocumentAdapter'
 import { canonicalDocumentToHtml, htmlToCanonicalDocument } from '../utils/canonicalDocumentAdapter'
 import { DocxConversionError, convertDocxToHtml } from '../utils/docxConverter'
@@ -32,7 +33,10 @@ export function useDocxDocument() {
   const renderedHtml = ref<string | null>(null)
   const canonicalDocument = shallowRef<CanonicalDocument | null>(null)
   const imageResources = shallowRef<Record<string, string>>({})
+  const trackChanges = shallowRef<ExtractedTrackChanges | null>(null)
   const hasWarnings = ref(false)
+  const hasConversionWarnings = ref(false)
+  const hasTrackChangesWarnings = ref(false)
   const errorCode = ref<DocumentViewErrorCode | null>(null)
   let conversionId = 0
 
@@ -41,7 +45,10 @@ export function useDocxDocument() {
     renderedHtml.value = null
     canonicalDocument.value = null
     imageResources.value = {}
+    trackChanges.value = null
     hasWarnings.value = false
+    hasConversionWarnings.value = false
+    hasTrackChangesWarnings.value = false
     errorCode.value = null
 
     if (!arrayBuffer) {
@@ -54,6 +61,7 @@ export function useDocxDocument() {
     try {
       const conversion = await convertDocxToHtml(arrayBuffer)
       if (currentConversion !== conversionId) return
+      trackChanges.value = conversion.trackChanges
 
       const sanitized = sanitizeDocxHtmlWithWarnings(conversion.html)
       if (!hasUsableDocumentContent(sanitized.html)) {
@@ -67,16 +75,19 @@ export function useDocxDocument() {
         sanitized.html,
         conversion.equations,
         sanitizedNotes.notes,
+        conversion.trackChanges,
       )
       imageResources.value = canonicalConversion.imageResources
       const serialization = canonicalDocumentToHtml(canonicalConversion.document, imageResources.value)
       canonicalDocument.value = canonicalConversion.document
       renderedHtml.value = serialization.html
-      hasWarnings.value = conversion.hasWarnings
+      hasConversionWarnings.value = conversion.hasWarnings
         || sanitized.hasTableWarnings
         || sanitizedNotes.hasWarnings
         || canonicalConversion.hasWarnings
         || serialization.hasWarnings
+      hasTrackChangesWarnings.value = conversion.trackChanges.hasWarnings
+      hasWarnings.value = hasConversionWarnings.value || hasTrackChangesWarnings.value
       status.value = 'ready'
     } catch (error: unknown) {
       if (currentConversion !== conversionId) return
@@ -97,9 +108,24 @@ export function useDocxDocument() {
     renderedHtml.value = null
     canonicalDocument.value = null
     imageResources.value = {}
+    trackChanges.value = null
     hasWarnings.value = false
+    hasConversionWarnings.value = false
+    hasTrackChangesWarnings.value = false
     errorCode.value = null
   }
 
-  return { status, renderedHtml, canonicalDocument, imageResources, hasWarnings, errorCode, loadDocument, clearDocument }
+  return {
+    status,
+    renderedHtml,
+    canonicalDocument,
+    imageResources,
+    trackChanges,
+    hasWarnings,
+    hasConversionWarnings,
+    hasTrackChangesWarnings,
+    errorCode,
+    loadDocument,
+    clearDocument,
+  }
 }

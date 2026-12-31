@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { validateDocxFile } from '../utils/fileValidation'
+import { DocumentDownloadError, downloadDocxFromUrl, validateDocumentUrl } from '../utils/documentUrl'
 import { FileReadError, readFileAsArrayBuffer } from '../utils/fileReader'
 import type { FileMetadata, LoadedDocument, UploadErrorCode, UploadStatus } from '../types/file'
 
@@ -17,7 +18,8 @@ export function useFileUpload() {
   const selectedMetadata = shallowRef<FileMetadata | null>(null)
   const document = shallowRef<LoadedDocument | null>(null)
   const errorCode = ref<UploadErrorCode | null>(null)
-  const isBusy = computed(() => status.value === 'validating' || status.value === 'reading')
+  const isBusy = computed(() =>
+    status.value === 'downloading' || status.value === 'validating' || status.value === 'reading')
   let operationId = 0
 
   function fail(code: UploadErrorCode): void {
@@ -27,11 +29,7 @@ export function useFileUpload() {
     status.value = 'error'
   }
 
-  async function handleFileSelection(file: File | null): Promise<void> {
-    if (!file || isBusy.value) return
-
-    const currentOperation = ++operationId
-    document.value = null
+  async function processFile(file: File, currentOperation: number): Promise<void> {
     selectedMetadata.value = getFileMetadata(file)
     errorCode.value = null
     status.value = 'validating'
@@ -62,6 +60,48 @@ export function useFileUpload() {
     }
   }
 
+  async function handleFileSelection(file: File | null): Promise<void> {
+    if (!file || isBusy.value) return
+
+    const currentOperation = ++operationId
+    document.value = null
+    selectedMetadata.value = null
+    errorCode.value = null
+    await processFile(file, currentOperation)
+  }
+
+  async function handleUrlLoad(rawUrl: string): Promise<void> {
+    if (isBusy.value) return
+
+    const currentOperation = ++operationId
+    document.value = null
+    selectedMetadata.value = null
+    errorCode.value = null
+
+    const validation = validateDocumentUrl(rawUrl)
+    if (!validation.valid) {
+      fail(validation.error)
+      return
+    }
+
+    selectedMetadata.value = {
+      name: validation.fileName,
+      size: 0,
+      mimeType: '',
+      lastModified: 0,
+    }
+    status.value = 'downloading'
+
+    try {
+      const file = await downloadDocxFromUrl(validation.url)
+      if (currentOperation !== operationId) return
+      await processFile(file, currentOperation)
+    } catch (error: unknown) {
+      if (currentOperation !== operationId) return
+      fail(error instanceof DocumentDownloadError ? error.code : 'download-failed')
+    }
+  }
+
   function replaceFile(file: File | null): Promise<void> {
     return handleFileSelection(file)
   }
@@ -82,6 +122,7 @@ export function useFileUpload() {
     errorCode,
     isBusy,
     handleFileSelection,
+    handleUrlLoad,
     replaceFile,
     clearFile,
   }

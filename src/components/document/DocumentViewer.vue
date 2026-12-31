@@ -20,6 +20,8 @@ import {
   ReadOnlyUnderline,
 } from './tableExtensions'
 import { ReadOnlyDocumentNote, ReadOnlyDocumentNotes, ReadOnlyNoteReference } from './noteExtensions'
+import { ReadOnlyTrackChange } from './trackChangeExtensions'
+import { createDirectionAlignmentExtensions } from './directionExtensions'
 import { isSafeHyperlink } from '../../utils/documentSecurity'
 import StatusMessage from '../ui/StatusMessage.vue'
 import MathEquationNodeView from './MathEquationNodeView.vue'
@@ -29,6 +31,7 @@ const props = defineProps<{
   status: DocumentViewStatus
   sanitizedHtml: string | null
   warningMessage: string | null
+  trackChangesWarningMessage: string | null
   errorMessage: string | null
   documentDirection: DocumentDirection
   documentLanguage: string
@@ -198,6 +201,7 @@ const editor = useEditor({
     ReadOnlyTableRow,
     ReadOnlyTableCell,
     InlineTextMetadata,
+    ReadOnlyTrackChange,
     ReadOnlyUnderline,
     ReadOnlyStrikethrough,
     ReadOnlySuperscript,
@@ -206,6 +210,7 @@ const editor = useEditor({
     ReadOnlyNoteReference,
     ReadOnlyDocumentNotes,
     ReadOnlyDocumentNote,
+    ...createDirectionAlignmentExtensions(),
   ],
   content: props.sanitizedHtml ?? '',
   editable: false,
@@ -262,6 +267,13 @@ watch(
       <template v-else-if="status === 'ready' && !renderFailed">
         <p v-if="warningMessage" class="document-viewer__warning" role="status">
           {{ warningMessage }}
+        </p>
+        <p
+          v-if="trackChangesWarningMessage"
+          class="document-viewer__warning document-viewer__warning--track-changes"
+          role="status"
+        >
+          {{ trackChangesWarningMessage }}
         </p>
         <EditorContent v-if="editor" class="document-viewer__editor" :editor="editor" />
       </template>
@@ -334,6 +346,10 @@ watch(
   font-size: var(--font-size-small);
 }
 
+.document-viewer__warning--track-changes {
+  border-inline-start: 3px solid var(--color-revision-insertion-border);
+}
+
 .document-viewer__editor {
   width: 100%;
   max-width: 100%;
@@ -370,6 +386,36 @@ watch(
   border: var(--border-width-default) solid var(--color-border);
   padding: var(--space-2) var(--space-3);
   vertical-align: top;
+}
+
+.document-viewer__editor :deep([data-awv-align="left"]) {
+  text-align: left;
+}
+
+.document-viewer__editor :deep([data-awv-align="right"]) {
+  text-align: right;
+}
+
+.document-viewer__editor :deep([data-awv-align="center"]) {
+  text-align: center;
+}
+
+.document-viewer__editor :deep([data-awv-align="justify"]) {
+  text-align: justify;
+}
+
+.document-viewer__editor :deep([data-awv-align="start"]) {
+  text-align: start;
+}
+
+.document-viewer__editor :deep([data-awv-align="end"]) {
+  text-align: end;
+}
+
+.document-viewer__editor :deep(.document-viewer__content ul),
+.document-viewer__editor :deep(.document-viewer__content ol) {
+  padding-inline-start: 1.75rem;
+  padding-inline-end: 1.75rem;
 }
 
 .document-viewer__editor :deep(.document-image) {
@@ -421,6 +467,54 @@ watch(
   color: var(--color-primary);
   text-decoration: underline;
   text-underline-offset: 0.12em;
+}
+
+.document-viewer__editor :deep(.document-revision) {
+  position: relative;
+  border-radius: 2px;
+  cursor: help;
+}
+
+.document-viewer__editor :deep(.document-revision--insertion),
+.document-viewer__editor :deep(.document-revision--moveTo) {
+  background: var(--color-revision-insertion-bg);
+  border-block-end: 1px solid var(--color-revision-insertion-border);
+}
+
+.document-viewer__editor :deep(.document-revision--deletion),
+.document-viewer__editor :deep(.document-revision--moveFrom) {
+  background: var(--color-revision-deletion-bg);
+  border-block-end: 1px solid var(--color-revision-deletion-border);
+  text-decoration: line-through;
+}
+
+.document-viewer__editor :deep(.document-revision:focus-visible) {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.document-viewer__editor :deep(.document-revision:hover::after),
+.document-viewer__editor :deep(.document-revision:focus-visible::after) {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: calc(100% + 0.25rem);
+  inset-inline-start: 0;
+  width: max-content;
+  max-width: min(22rem, 70vw);
+  border: var(--border-width-default) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-elevated);
+  box-shadow: var(--shadow-menu);
+  color: var(--color-primary-text);
+  content: attr(data-awv-track-tooltip);
+  direction: auto;
+  font-family: var(--font-family-english);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-normal);
+  text-decoration: none;
+  white-space: normal;
+  pointer-events: none;
 }
 
 .document-viewer__editor :deep(.document-note-reference) {

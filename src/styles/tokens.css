@@ -17,6 +17,10 @@
   --color-red-300: #f87171;
   --color-focus: #2563eb;
   --color-focus-dark: #8db8ff;
+  --color-revision-insertion-bg: rgb(16 185 86 / 12%);
+  --color-revision-insertion-border: rgb(8 122 57 / 55%);
+  --color-revision-deletion-bg: rgb(220 38 38 / 12%);
+  --color-revision-deletion-border: rgb(220 38 38 / 55%);
   --shadow-menu-light: 0 6px 22px rgb(17 29 50 / 12%);
   --shadow-menu-dark: 0 6px 22px rgb(0 0 0 / 24%);
 

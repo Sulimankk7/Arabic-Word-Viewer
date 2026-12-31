@@ -21,6 +21,7 @@ const {
   selectedMetadata,
   arrayBuffer,
   errorCode,
+  handleUrlLoad,
   replaceFile,
   clearFile,
 } = useFileUpload()
@@ -28,7 +29,8 @@ const {
   status: documentStatus,
   renderedHtml,
   canonicalDocument,
-  hasWarnings,
+  hasConversionWarnings,
+  hasTrackChangesWarnings,
   errorCode: documentErrorCode,
   loadDocument,
 } = useDocxDocument()
@@ -52,8 +54,14 @@ const documentErrorMessage = computed(() => {
 })
 
 const documentWarningMessage = computed(() =>
-  hasWarnings.value && documentStatus.value === 'ready'
+  hasConversionWarnings.value && documentStatus.value === 'ready'
     ? copy.value.documentConversionWarning
+    : null,
+)
+
+const trackChangesWarningMessage = computed(() =>
+  hasTrackChangesWarnings.value && documentStatus.value === 'ready'
+    ? copy.value.trackChangesWarning
     : null,
 )
 
@@ -133,6 +141,7 @@ function handleDividerKeydown(event: KeyboardEvent): void {
         :file-size="selectedMetadata?.size ?? null"
         :error-message="uploadErrorMessage"
         @select-file="replaceFile"
+        @load-url="handleUrlLoad"
         @clear="clearFile"
       />
     </div>
@@ -159,6 +168,7 @@ function handleDividerKeydown(event: KeyboardEvent): void {
         :document-direction="canonicalDocument?.direction ?? 'auto'"
         :document-language="canonicalDocument?.language ?? 'und'"
         :warning-message="documentWarningMessage"
+        :track-changes-warning-message="trackChangesWarningMessage"
         :error-message="documentErrorMessage"
       />
     </div>

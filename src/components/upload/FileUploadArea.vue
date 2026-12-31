@@ -19,14 +19,21 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'select-file': [file: File]
+  'load-url': [url: string]
   clear: []
 }>()
 
 const fileInput = ref<HTMLInputElement | null>(null)
+const urlInput = ref('')
 const isDragging = ref(false)
 let dragDepth = 0
 
-const isBusy = computed(() => props.status === 'validating' || props.status === 'reading')
+const isBusy = computed(() =>
+  props.status === 'downloading' || props.status === 'validating' || props.status === 'reading')
+
+function handleUrlSubmit(): void {
+  emit('load-url', urlInput.value)
+}
 
 function openFilePicker(): void {
   fileInput.value?.click()
@@ -92,9 +99,9 @@ function handleDrop(event: DragEvent): void {
     </template>
 
     <StatusMessage
-      v-else-if="status === 'validating' || status === 'reading'"
+      v-else-if="status === 'downloading' || status === 'validating' || status === 'reading'"
       state="processing"
-      :title="status === 'validating' ? copy.validatingStatus : copy.readingStatus"
+      :title="status === 'downloading' ? copy.downloadingStatus : status === 'validating' ? copy.validatingStatus : copy.readingStatus"
       :message="copy.loadingDetail"
       :file-name="fileName ?? undefined"
     />
@@ -132,6 +139,25 @@ function handleDrop(event: DragEvent): void {
       <span class="upload-area__separator" aria-hidden="true">·</span>
       <span>{{ copy.maximumSize.replace('{maxSize}', maxFileSizeLabel) }}</span>
     </p>
+
+    <form class="upload-area__url-form" novalidate @submit.prevent="handleUrlSubmit">
+      <label class="upload-area__url-label" for="document-url">{{ copy.urlInputLabel }}</label>
+      <div class="upload-area__url-row">
+        <input
+          id="document-url"
+          v-model="urlInput"
+          class="upload-area__url-input"
+          type="url"
+          inputmode="url"
+          autocomplete="off"
+          :placeholder="copy.urlPlaceholder"
+          :disabled="isBusy"
+        />
+        <BaseButton type="submit" :disabled="isBusy || !urlInput.trim()">
+          {{ copy.loadFromUrl }}
+        </BaseButton>
+      </div>
+    </form>
   </section>
 </template>
 
@@ -238,6 +264,54 @@ function handleDrop(event: DragEvent): void {
   justify-content: center;
   gap: var(--space-2);
   margin-block-start: var(--space-1);
+}
+
+.upload-area__url-form {
+  display: flex;
+  width: min(100%, 34rem);
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-block-start: var(--space-3);
+  text-align: start;
+}
+
+.upload-area__url-label {
+  color: var(--color-secondary-text);
+  font-size: var(--font-size-small);
+}
+
+.upload-area__url-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.upload-area__url-input {
+  min-width: 0;
+  flex: 1;
+  min-height: 2.125rem;
+  border: var(--border-width-default) solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 0.45rem 0.75rem;
+  background: var(--color-elevated);
+  color: var(--color-primary-text);
+  font: inherit;
+  font-size: var(--font-size-small);
+}
+
+.upload-area__url-input:focus-visible {
+  border-color: var(--color-primary);
+  outline: 2px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+  outline-offset: 1px;
+}
+
+.upload-area__url-input:disabled {
+  opacity: 0.6;
+}
+
+@media (max-width: 30rem) {
+  .upload-area__url-row {
+    flex-direction: column;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

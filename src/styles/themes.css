@@ -36,5 +36,9 @@
   --color-scrollbar-thumb: var(--color-neutral-400);
   --color-scrollbar-thumb-hover: var(--color-brand-primary);
   --color-focus: var(--color-focus-dark);
+  --color-revision-insertion-bg: rgb(22 195 99 / 20%);
+  --color-revision-insertion-border: rgb(22 195 99 / 80%);
+  --color-revision-deletion-bg: rgb(248 113 113 / 20%);
+  --color-revision-deletion-border: rgb(248 113 113 / 80%);
   --shadow-menu: var(--shadow-menu-dark);
 }

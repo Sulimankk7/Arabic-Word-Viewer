@@ -175,7 +175,12 @@ function repairXmlPart(
 }
 
 export async function repairDocxRelationships(arrayBuffer: ArrayBuffer): Promise<DocxRelationshipRepairResult> {
-  const zip = await JSZip.loadAsync(arrayBuffer)
+  let zip: JSZip
+  try {
+    zip = await JSZip.loadAsync(arrayBuffer)
+  } catch {
+    return { arrayBuffer, hasWarnings: true }
+  }
   const state: RepairState = {
     warning: { value: false },
     markerCounter: { value: 0 },

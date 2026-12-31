@@ -5,6 +5,10 @@ node_modules/
 dist/
 dist-ssr/
 
+QA
+
+scripts/
+
 # Environment variables
 .env
 .env.*

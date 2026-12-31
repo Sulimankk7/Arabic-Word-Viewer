@@ -1,4 +1,5 @@
 import { mergeAttributes, Node } from '@tiptap/core'
+import { parseAlignmentValue, parseDirectionValue } from './directionExtensions'
 
 const validNoteId = /^-?\d{1,9}$/
 const validAnchorId = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/
@@ -136,6 +137,16 @@ export const ReadOnlyDocumentNotes = Node.create({
         parseHTML: (element: HTMLElement) => parseNoteType(element.getAttribute('data-awv-notes')),
         renderHTML: () => ({}),
       },
+      direction: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseDirectionValue(element.getAttribute('dir')),
+        renderHTML: () => ({}),
+      },
+      alignment: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseAlignmentValue(element.getAttribute('data-awv-align')),
+        renderHTML: () => ({}),
+      },
     }
   },
 
@@ -146,10 +157,17 @@ export const ReadOnlyDocumentNotes = Node.create({
   renderHTML({ node, HTMLAttributes }) {
     const type = parseNoteType(String(node.attrs['noteType'] ?? 'footnote'))
     const plural = type === 'footnote' ? 'Footnotes' : 'Endnotes'
+    const direction = typeof node.attrs['direction'] === 'string'
+      ? parseDirectionValue(node.attrs['direction'])
+      : null
+    const alignment = typeof node.attrs['alignment'] === 'string'
+      ? parseAlignmentValue(node.attrs['alignment'])
+      : null
     return ['section', mergeAttributes(HTMLAttributes, {
       class: `document-notes document-notes--${type === 'footnote' ? 'footnotes' : 'endnotes'}`,
       'data-awv-notes': type,
-      dir: 'auto',
+      dir: direction ?? 'auto',
+      ...(alignment ? { 'data-awv-align': alignment } : {}),
       'aria-label': plural,
     }), ['ol', { class: 'document-notes__list' }, 0]]
   },
@@ -183,6 +201,16 @@ export const ReadOnlyDocumentNote = Node.create({
         parseHTML: (element: HTMLElement) => parseAnchor(element.getAttribute('data-awv-note-ref')),
         renderHTML: () => ({}),
       },
+      direction: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseDirectionValue(element.getAttribute('dir')),
+        renderHTML: () => ({}),
+      },
+      alignment: {
+        default: null,
+        parseHTML: (element: HTMLElement) => parseAlignmentValue(element.getAttribute('data-awv-align')),
+        renderHTML: () => ({}),
+      },
     }
   },
 
@@ -209,6 +237,12 @@ export const ReadOnlyDocumentNote = Node.create({
         }, `${label} ↑`]
       : ['span', { class: 'document-note__label-text' }, label]
 
+    const direction = typeof node.attrs['direction'] === 'string'
+      ? parseDirectionValue(node.attrs['direction'])
+      : null
+    const alignment = typeof node.attrs['alignment'] === 'string'
+      ? parseAlignmentValue(node.attrs['alignment'])
+      : null
     return ['li', mergeAttributes(HTMLAttributes, {
       class: 'document-note',
       id: target,
@@ -217,7 +251,8 @@ export const ReadOnlyDocumentNote = Node.create({
       'data-awv-note-id': noteId,
       'data-awv-note-number': String(number),
       ...(backlink ? { 'data-awv-note-ref': backlink } : {}),
-      dir: 'auto',
+      dir: direction ?? 'auto',
+      ...(alignment ? { 'data-awv-align': alignment } : {}),
     }), [
       'div', { class: 'document-note__label', dir: 'ltr' }, labelContent,
     ], [

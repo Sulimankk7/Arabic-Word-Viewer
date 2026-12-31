@@ -10,11 +10,12 @@ const allowedTags = [
 const allowedAttributes = [
   'colspan', 'rowspan', 'dir', 'lang', 'start', 'href', 'target', 'rel', 'src', 'alt', 'width', 'height', 'id', 'name',
   'data-awv-equation-id', 'data-awv-display', 'data-awv-note-placeholder', 'data-awv-note-id',
-  'data-awv-missing-image',
+  'data-awv-missing-image', 'data-awv-dir', 'data-awv-align',
 ]
 const validNoteId = /^-?\d{1,9}$/
 const allowedTagsSet = new Set(allowedTags)
 const allowedDirections = new Set(['ltr', 'rtl', 'auto'])
+const allowedAlignments = new Set(['left', 'right', 'center', 'justify', 'start', 'end'])
 const maximumTableSpan = 1000
 const validBookmarkId = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/
 const validEquationId = /^eq-[1-9]\d{0,3}$/
@@ -46,6 +47,8 @@ function markupHasUnsupportedContent(parsed: Document): boolean {
       const name = attribute.name.toLowerCase()
       if (!allowedAttributes.includes(name)) return true
       if (name === 'dir' && !allowedDirections.has(attribute.value.toLowerCase())) return true
+      if (name === 'data-awv-dir' && !allowedDirections.has(attribute.value.toLowerCase())) return true
+      if (name === 'data-awv-align' && !allowedAlignments.has(attribute.value.toLowerCase())) return true
       if ((name === 'colspan' || name === 'rowspan') && !isValidSpan(attribute.value)) return true
       if (name === 'start' && !isValidSpan(attribute.value)) return true
       if (name === 'href' && !isSafeHyperlink(attribute.value)) return true
@@ -150,6 +153,20 @@ export function sanitizeDocxHtmlWithWarnings(html: string): SanitizedDocxHtml {
     const value = element.getAttribute('dir') ?? ''
     if (!allowedDirections.has(value.toLowerCase())) {
       element.removeAttribute('dir')
+      hasContentWarnings = true
+    }
+  }
+  for (const element of Array.from(body.querySelectorAll('[data-awv-dir]'))) {
+    const value = element.getAttribute('data-awv-dir') ?? ''
+    if (!allowedDirections.has(value.toLowerCase())) {
+      element.removeAttribute('data-awv-dir')
+      hasContentWarnings = true
+    }
+  }
+  for (const element of Array.from(body.querySelectorAll('[data-awv-align]'))) {
+    const value = element.getAttribute('data-awv-align') ?? ''
+    if (!allowedAlignments.has(value.toLowerCase())) {
+      element.removeAttribute('data-awv-align')
       hasContentWarnings = true
     }
   }

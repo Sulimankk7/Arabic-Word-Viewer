@@ -1,4 +1,4 @@
-export type UploadStatus = 'idle' | 'validating' | 'reading' | 'success' | 'error'
+export type UploadStatus = 'idle' | 'downloading' | 'validating' | 'reading' | 'success' | 'error'
 
 export type UploadErrorCode =
   | 'unsupported-extension'
@@ -7,6 +7,14 @@ export type UploadErrorCode =
   | 'invalid-signature'
   | 'read-failure'
   | 'unexpected'
+  | 'invalid-url'
+  | 'unsupported-protocol'
+  | 'blocked-host'
+  | 'unsafe-redirect'
+  | 'redirect-blocked'
+  | 'too-many-redirects'
+  | 'download-failed'
+  | 'http-error'
 
 export interface FileMetadata {
   name: string

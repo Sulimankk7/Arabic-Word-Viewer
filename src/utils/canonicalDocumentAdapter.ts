@@ -9,11 +9,17 @@ import type {
   InlineImage,
   HyperlinkInline,
   ListBlock,
+  NoteSectionsMetadata,
   TableBlock,
+  TextAlignment,
   TextMark,
   TextRun,
+  TrackChangeInline,
+  TrackChangeKind,
 } from '../types/canonicalDocument'
+import type { ExtractedTrackChanges } from '../types/trackChanges'
 import { imageMimeTypeFromDataUrl, isSafeHyperlink } from './documentSecurity'
+import { trackChangeMarkerPattern } from './trackChangeMarkers'
 
 export interface CanonicalDocumentConversion {
   document: CanonicalDocument
@@ -45,9 +51,21 @@ export interface ImportedNotes {
 const textMarkOrder: TextMark[] = ['bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript']
 const textMarks = new Set<TextMark>(textMarkOrder)
 const allowedDirections = new Set<DocumentDirection>(['rtl', 'ltr', 'auto'])
+const allowedAlignments = new Set<TextAlignment>(['left', 'right', 'center', 'justify', 'start', 'end'])
 const maximumTableSpan = 1000
 const validNoteId = /^-?\d{1,9}$/
 const validBookmarkId = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/
+const trackChangeTypes = new Set<TrackChangeKind>(['insertion', 'deletion', 'moveFrom', 'moveTo'])
+
+function parseTrackChangeKind(value: string | null): TrackChangeKind | null {
+  return value && trackChangeTypes.has(value as TrackChangeKind) ? value as TrackChangeKind : null
+}
+
+function optionalTrackChangeMetadata(element: Element, attribute: string): string | undefined {
+  const value = element.getAttribute(attribute)
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
 const markTags: Record<TextMark, string> = {
   bold: 'strong',
   italic: 'em',
@@ -83,10 +101,39 @@ function parseDirection(value: string | null): DocumentDirection | undefined {
   return allowedDirections.has(normalized) ? normalized : undefined
 }
 
-function readDirection(element: Element, warnings: { value: boolean }): DocumentDirection | undefined {
-  const raw = optionalAttribute(element, 'dir')
+function readDirection(
+  element: Element,
+  warnings: { value: boolean },
+  allowAuto = true,
+): DocumentDirection | undefined {
+  const metadataRaw = optionalAttribute(element, 'data-awv-dir')
+  const attributeRaw = optionalAttribute(element, 'dir')
+  const metadataDirection = metadataRaw === null ? undefined : parseDirection(metadataRaw)
+  const attributeDirection = attributeRaw === null ? undefined : parseDirection(attributeRaw)
+  if (metadataRaw !== null && metadataDirection === undefined) warnings.value = true
+  if (attributeRaw !== null && attributeDirection === undefined) warnings.value = true
+  if (
+    metadataDirection !== undefined
+    && attributeDirection !== undefined
+    && metadataDirection !== attributeDirection
+  ) {
+    warnings.value = true
+  }
+  const direction = metadataDirection ?? attributeDirection
+  if (direction === 'auto' && !allowAuto) return undefined
+  return direction
+}
+
+function parseAlignment(value: string | null): TextAlignment | undefined {
+  if (!value) return undefined
+  const normalized = value.toLowerCase() as TextAlignment
+  return allowedAlignments.has(normalized) ? normalized : undefined
+}
+
+function readAlignment(element: Element, warnings: { value: boolean }): TextAlignment | undefined {
+  const raw = optionalAttribute(element, 'data-awv-align')
   if (raw === null) return undefined
-  const parsed = parseDirection(raw)
+  const parsed = parseAlignment(raw)
   if (!parsed) warnings.value = true
   return parsed
 }
@@ -125,18 +172,35 @@ function bookmarkIds(element: Element, warnings: { value: boolean }): string[] |
   return result.length ? result : undefined
 }
 
+function presentationAttributes(
+  element: Element,
+  warnings: { value: boolean },
+  allowAutoDirection = true,
+): {
+  language?: string
+  direction?: DocumentDirection
+  alignment?: TextAlignment
+} {
+  const language = readLanguage(element)
+  const direction = readDirection(element, warnings, allowAutoDirection)
+  const alignment = readAlignment(element, warnings)
+  return {
+    ...(language ? { language } : {}),
+    ...(direction ? { direction } : {}),
+    ...(alignment ? { alignment } : {}),
+  }
+}
+
 function blockAttributes(element: Element, warnings: { value: boolean }): {
   bookmarkIds?: string[]
   language?: string
   direction?: DocumentDirection
+  alignment?: TextAlignment
 } {
   const ids = bookmarkIds(element, warnings)
-  const language = readLanguage(element)
-  const direction = readDirection(element, warnings)
   return {
     ...(ids ? { bookmarkIds: ids } : {}),
-    ...(language ? { language } : {}),
-    ...(direction ? { direction } : {}),
+    ...presentationAttributes(element, warnings),
   }
 }
 
@@ -240,20 +304,135 @@ function resolveEquation(
   return { status: 'none' }
 }
 
-function parseInlineNodes(
+interface RevisionParseState {
+  open: { order: number; content: InlineContent[] } | null
+  metadata: Map<number, ExtractedTrackChanges['changes'][number]>
+  warnings: { value: boolean }
+}
+
+function createRevisionParseState(
+  trackChanges: ExtractedTrackChanges | undefined,
+  warnings: { value: boolean },
+): RevisionParseState {
+  const metadata = new Map<number, ExtractedTrackChanges['changes'][number]>()
+  for (const change of trackChanges?.changes ?? []) {
+    if (Number.isInteger(change.position?.order)) metadata.set(change.position.order, change)
+  }
+  return { open: null, metadata, warnings }
+}
+
+function trackChangeNode(
+  metadata: ExtractedTrackChanges['changes'][number],
+  content: InlineContent[],
+): TrackChangeInline {
+  return {
+    type: 'track-change',
+    changeType: metadata.type,
+    ...(typeof metadata.id === 'string' && metadata.id.length > 0 ? { changeId: metadata.id } : {}),
+    ...(typeof metadata.author === 'string' && metadata.author.length > 0 ? { author: metadata.author } : {}),
+    ...(typeof metadata.date === 'string' && metadata.date.length > 0 ? { date: metadata.date } : {}),
+    content,
+  }
+}
+
+function emitInline(node: InlineContent, output: InlineContent[], state?: RevisionParseState): void {
+  if (state?.open) state.open.content.push(node)
+  else output.push(node)
+}
+
+function closeRevisionMarker(order: number, output: InlineContent[], state: RevisionParseState): void {
+  const open = state.open
+  if (!open || open.order !== order) {
+    state.warnings.value = true
+    return
+  }
+  state.open = null
+  const metadata = state.metadata.get(order)
+  if (!metadata) {
+    state.warnings.value = true
+    output.push(...open.content)
+    return
+  }
+  output.push(trackChangeNode(metadata, open.content))
+}
+
+function parseRevisionAwareText(
+  text: string,
+  marks: TextMark[],
+  language: string | undefined,
+  direction: DocumentDirection | undefined,
+  output: InlineContent[],
+  state?: RevisionParseState,
+): void {
+  if (!text) return
+  if (!state || !text.includes('AWVTCREV')) {
+    emitInline(textRun(text, marks, language, direction), output, state)
+    return
+  }
+  const pattern = new RegExp(trackChangeMarkerPattern.source, 'g')
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      emitInline(textRun(text.slice(lastIndex, match.index), marks, language, direction), output, state)
+    }
+    const order = Number(match[2])
+    if (match[1] === 'START') {
+      if (state.open) {
+        state.warnings.value = true
+      } else {
+        state.open = { order, content: [] }
+      }
+    } else {
+      closeRevisionMarker(order, output, state)
+    }
+    lastIndex = pattern.lastIndex
+  }
+  if (lastIndex < text.length) {
+    emitInline(textRun(text.slice(lastIndex), marks, language, direction), output, state)
+  }
+}
+
+function splitOpenRevisionAtBlockEnd(output: InlineContent[], state?: RevisionParseState): void {
+  if (!state?.open) return
+  const open = state.open
+  if (open.content.length === 0) return
+  const metadata = state.metadata.get(open.order)
+  if (!metadata) {
+    state.warnings.value = true
+    output.push(...open.content)
+  } else {
+    output.push(trackChangeNode(metadata, open.content))
+  }
+  open.content = []
+}
+
+function finalizeRevisionState(output: InlineContent[], state?: RevisionParseState): void {
+  if (!state?.open) return
+  const open = state.open
+  state.warnings.value = true
+  if (open.content.length > 0) {
+    const metadata = state.metadata.get(open.order)
+    if (!metadata) output.push(...open.content)
+    else output.push(trackChangeNode(metadata, open.content))
+  }
+  state.open = null
+}
+
+function parseInlineNodesInto(
   nodes: Node[],
+  output: InlineContent[],
   resources: Record<string, string>,
   warnings: { value: boolean },
   equations: Readonly<Record<string, ImportedEquation>>,
-  marks: TextMark[] = [],
-  language?: string,
-  direction?: DocumentDirection,
-): InlineContent[] {
-  const content: InlineContent[] = []
-
+  marks: TextMark[],
+  language: string | undefined,
+  direction: DocumentDirection | undefined,
+  revisionState: RevisionParseState | undefined,
+): void {
   for (const child of nodes) {
     if (child.nodeType === 3) {
-      if (child.textContent) content.push(textRun(child.textContent, marks, language, direction))
+      parseRevisionAwareText(child.textContent ?? '', marks, language, direction, output, revisionState)
       continue
     }
     if (child.nodeType !== 1) continue
@@ -263,19 +442,19 @@ function parseInlineNodes(
     const equation = resolveEquation(element, equations, warnings)
     if (equation.status === 'invalid') {
       warnings.value = true
-      content.push(textRun('[Unsupported equation]', marks, language, direction))
+      emitInline(textRun('[Unsupported equation]', marks, language, direction), output, revisionState)
       continue
     }
     if (equation.status === 'valid') {
       if (equation.display === 'inline') {
-        content.push({
+        emitInline({
           type: 'inline-equation',
           ...(equation.id ? { id: equation.id } : {}),
           equation: equation.equation,
-        })
+        }, output, revisionState)
       } else {
         warnings.value = true
-        content.push(textRun('[Unsupported equation]', marks, language, direction))
+        emitInline(textRun('[Unsupported equation]', marks, language, direction), output, revisionState)
       }
       continue
     }
@@ -283,25 +462,25 @@ function parseInlineNodes(
     if (tag === 'img' && optionalAttribute(element, 'data-awv-missing-image') === 'true') {
       warnings.value = true
       const resourceId = nextMissingImageResourceId(warnings)
-      content.push({
+      emitInline({
         type: 'inline-image',
         id: resourceId,
         resourceId,
         mimeType: 'image/png',
         altText: optionalAttribute(element, 'alt') || 'Image unavailable',
-      } satisfies InlineImage)
+      } satisfies InlineImage, output, revisionState)
       continue
     }
     if (tag === 'span' && (optionalAttribute(element, 'class') ?? '').split(/\s+/).includes('document-image-fallback')) {
       warnings.value = true
       const resourceId = nextMissingImageResourceId(warnings)
-      content.push({
+      emitInline({
         type: 'inline-image',
         id: resourceId,
         resourceId,
         mimeType: 'image/png',
         altText: 'Image unavailable',
-      } satisfies InlineImage)
+      } satisfies InlineImage, output, revisionState)
       continue
     }
     if (tag === 'img') {
@@ -309,7 +488,7 @@ function parseInlineNodes(
       const mimeType = src ? imageMimeTypeFromDataUrl(src) : null
       if (!src || !mimeType) {
         warnings.value = true
-        content.push(textRun('[Image unavailable]', marks, language, direction))
+        emitInline(textRun('[Image unavailable]', marks, language, direction), output, revisionState)
         continue
       }
       const width = parseDimension(element, 'width', warnings)
@@ -317,7 +496,7 @@ function parseInlineNodes(
       const resourceId = `image-${Object.keys(resources).length + 1}`
       resources[resourceId] = src
       const altText = optionalAttribute(element, 'alt')
-      content.push({
+      emitInline({
         type: 'inline-image',
         id: resourceId,
         resourceId,
@@ -325,25 +504,56 @@ function parseInlineNodes(
         ...(altText !== null ? { altText } : {}),
         ...(width ? { width } : {}),
         ...(height ? { height } : {}),
-      } satisfies InlineImage)
+      } satisfies InlineImage, output, revisionState)
       continue
     }
 
     if (tag === 'br') {
-      content.push(textRun('\n', marks, language, direction))
+      emitInline(textRun('\n', marks, language, direction), output, revisionState)
       continue
+    }
+
+    if (tag === 'span' && element.hasAttribute('data-awv-track-change')) {
+      const changeType = parseTrackChangeKind(element.getAttribute('data-awv-track-change'))
+      if (changeType) {
+        const content: InlineContent[] = []
+        parseInlineNodesInto(
+          Array.from(element.childNodes),
+          content,
+          resources,
+          warnings,
+          equations,
+          marks,
+          language,
+          direction,
+          revisionState,
+        )
+        const changeId = optionalTrackChangeMetadata(element, 'data-awv-track-change-id')
+        const author = optionalTrackChangeMetadata(element, 'data-awv-track-author')
+        const date = optionalTrackChangeMetadata(element, 'data-awv-track-date')
+        emitInline({
+          type: 'track-change',
+          changeType,
+          ...(changeId ? { changeId } : {}),
+          ...(author ? { author } : {}),
+          ...(date ? { date } : {}),
+          content,
+        } satisfies TrackChangeInline, output, revisionState)
+        continue
+      }
+      warnings.value = true
     }
 
     if (element.hasAttribute('data-awv-note-reference')) {
       const noteType = optionalAttribute(element, 'data-awv-note-reference')
       const noteId = optionalAttribute(element, 'data-awv-note-id')
       if ((noteType === 'footnote' || noteType === 'endnote') && noteId && validNoteId.test(noteId)) {
-        content.push(noteType === 'footnote'
+        emitInline(noteType === 'footnote'
           ? { type: 'footnote-reference', noteId }
-          : { type: 'endnote-reference', noteId })
+          : { type: 'endnote-reference', noteId }, output, revisionState)
       } else {
         warnings.value = true
-        content.push(textRun('[?]', marks, language, direction))
+        emitInline(textRun('[?]', marks, language, direction), output, revisionState)
       }
       continue
     }
@@ -352,12 +562,12 @@ function parseInlineNodes(
       const noteType = optionalAttribute(element, 'data-awv-note-placeholder')
       const noteId = optionalAttribute(element, 'data-awv-note-id')
       if ((noteType === 'footnote' || noteType === 'endnote') && noteId && validNoteId.test(noteId)) {
-        content.push(noteType === 'footnote'
+        emitInline(noteType === 'footnote'
           ? { type: 'footnote-reference', noteId }
-          : { type: 'endnote-reference', noteId })
+          : { type: 'endnote-reference', noteId }, output, revisionState)
       } else {
         warnings.value = true
-        content.push(textRun('[?]', marks, language, direction))
+        emitInline(textRun('[?]', marks, language, direction), output, revisionState)
       }
       continue
     }
@@ -385,40 +595,78 @@ function parseInlineNodes(
 
     if (tag === 'a') {
       const href = optionalAttribute(element, 'href')
-      const linkedContent = parseInlineNodes(
-        Array.from(element.childNodes),
-        resources,
-        warnings,
-        equations,
-        nextMarks,
-        nextLanguage,
-        nextDirection,
-      )
+      const linkedContent: InlineContent[] = []
+      if (revisionState?.open) {
+        const linkState: RevisionParseState = {
+          open: null,
+          metadata: revisionState.metadata,
+          warnings: revisionState.warnings,
+        }
+        parseInlineNodesInto(
+          Array.from(element.childNodes),
+          linkedContent,
+          resources,
+          warnings,
+          equations,
+          nextMarks,
+          nextLanguage,
+          nextDirection,
+          linkState,
+        )
+        finalizeRevisionState(linkedContent, linkState)
+      } else {
+        parseInlineNodesInto(
+          Array.from(element.childNodes),
+          linkedContent,
+          resources,
+          warnings,
+          equations,
+          nextMarks,
+          nextLanguage,
+          nextDirection,
+          revisionState,
+        )
+      }
       if (href && isSafeHyperlink(href)) {
-        content.push({ type: 'hyperlink', href, content: linkedContent } satisfies HyperlinkInline)
+        emitInline({ type: 'hyperlink', href, content: linkedContent } satisfies HyperlinkInline, output, revisionState)
       } else if (!href && (element.hasAttribute('id') || element.hasAttribute('name'))) {
         // Named anchors are bookmark targets; their IDs are attached to the containing block.
-        content.push(...linkedContent)
+        for (const node of linkedContent) emitInline(node, output, revisionState)
       } else {
         warnings.value = true
-        content.push(...linkedContent)
+        for (const node of linkedContent) emitInline(node, output, revisionState)
       }
       continue
     }
 
     const inlineWrapperTags = new Set(['span', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'sub', 'sup'])
     if (!inlineWrapperTags.has(tag)) warnings.value = true
-    content.push(...parseInlineNodes(
+    parseInlineNodesInto(
       Array.from(element.childNodes),
+      output,
       resources,
       warnings,
       equations,
       nextMarks,
       nextLanguage,
       nextDirection,
-    ))
+      revisionState,
+    )
   }
+}
 
+function parseInlineNodes(
+  nodes: Node[],
+  resources: Record<string, string>,
+  warnings: { value: boolean },
+  equations: Readonly<Record<string, ImportedEquation>>,
+  marks: TextMark[] = [],
+  language?: string,
+  direction?: DocumentDirection,
+  revisionState?: RevisionParseState,
+): InlineContent[] {
+  const content: InlineContent[] = []
+  parseInlineNodesInto(nodes, content, resources, warnings, equations, marks, language, direction, revisionState)
   return content
 }
 
@@ -431,6 +679,7 @@ function parseTable(
   warnings: { value: boolean },
   resources: Record<string, string>,
   equations: Readonly<Record<string, ImportedEquation>>,
+  revisionState?: RevisionParseState,
 ): TableBlock {
   const activeColumns = new Map<number, number>()
   const rowsInOrder: Element[] = []
@@ -471,7 +720,7 @@ function parseTable(
       }
 
       const cellAttributes = blockAttributes(cell, warnings)
-      const cellContent = parseBlocks(cell, warnings, resources, equations)
+      const cellContent = parseBlocks(cell, warnings, resources, equations, revisionState)
       const parsedCell = {
         columnIndex: nextColumn,
         header: cell.tagName.toLowerCase() === 'th',
@@ -486,12 +735,10 @@ function parseTable(
     return { cells }
   })
 
-  const tableLanguage = readLanguage(table)
-  const tableDirection = readDirection(table, warnings)
+  const tableAttributes = presentationAttributes(table, warnings)
   return {
     type: 'table',
-    ...(tableLanguage ? { language: tableLanguage } : {}),
-    ...(tableDirection ? { direction: tableDirection } : {}),
+    ...tableAttributes,
     rows,
   }
 }
@@ -501,6 +748,7 @@ function parseList(
   warnings: { value: boolean },
   resources: Record<string, string>,
   equations: Readonly<Record<string, ImportedEquation>>,
+  revisionState?: RevisionParseState,
 ): ListBlock {
   const kind = list.tagName.toLowerCase() === 'ol' ? 'ordered' : 'unordered'
   const rawStart = optionalAttribute(list, 'start')
@@ -517,7 +765,12 @@ function parseList(
       warnings.value = true
       continue
     }
-    items.push({ type: 'list-item', content: parseBlocks(child, warnings, resources, equations) })
+    const itemAttributes = presentationAttributes(child, warnings)
+    items.push({
+      type: 'list-item',
+      ...itemAttributes,
+      content: parseBlocks(child, warnings, resources, equations, revisionState),
+    })
   }
   if (items.length === 0) warnings.value = true
 
@@ -546,6 +799,7 @@ function asImageBlock(block: BlockContent): BlockContent {
     ...(block.bookmarkIds ? { bookmarkIds: block.bookmarkIds } : {}),
     ...(block.language ? { language: block.language } : {}),
     ...(block.direction ? { direction: block.direction } : {}),
+    ...(block.alignment ? { alignment: block.alignment } : {}),
   } satisfies ImageBlock
 }
 
@@ -554,6 +808,7 @@ function parseParagraphWithBlockEquations(
   warnings: { value: boolean },
   resources: Record<string, string>,
   equations: Readonly<Record<string, ImportedEquation>>,
+  revisionState?: RevisionParseState,
 ): BlockContent[] {
   const result: BlockContent[] = []
   let inlineNodes: Node[] = []
@@ -561,7 +816,8 @@ function parseParagraphWithBlockEquations(
 
   function flushInline(): void {
     if (inlineNodes.length === 0) return
-    const content = parseInlineNodes(inlineNodes, resources, warnings, equations)
+    const content = parseInlineNodes(inlineNodes, resources, warnings, equations, [], undefined, undefined, revisionState)
+    splitOpenRevisionAtBlockEnd(content, revisionState)
     if (content.length > 0) {
       result.push({ type: 'paragraph', ...(result.length === 0 ? attributes : {}), content })
     }
@@ -602,13 +858,15 @@ function parseBlocks(
   warnings: { value: boolean },
   resources: Record<string, string>,
   equations: Readonly<Record<string, ImportedEquation>>,
+  revisionState?: RevisionParseState,
 ): BlockContent[] {
   const blocks: BlockContent[] = []
   let inlineNodes: Node[] = []
 
   function flushInline(): void {
     if (inlineNodes.length === 0) return
-    const content = parseInlineNodes(inlineNodes, resources, warnings, equations)
+    const content = parseInlineNodes(inlineNodes, resources, warnings, equations, [], undefined, undefined, revisionState)
+    splitOpenRevisionAtBlockEnd(content, revisionState)
     if (content.length > 0) blocks.push({ type: 'paragraph', content })
     inlineNodes = []
   }
@@ -623,29 +881,31 @@ function parseBlocks(
     const tag = element.tagName.toLowerCase()
     if (tag === 'table') {
       flushInline()
-      blocks.push(parseTable(element as HTMLTableElement, warnings, resources, equations))
+      blocks.push(parseTable(element as HTMLTableElement, warnings, resources, equations, revisionState))
     } else if (tag === 'ul' || tag === 'ol') {
       flushInline()
-      blocks.push(parseList(element as HTMLOListElement | HTMLUListElement, warnings, resources, equations))
+      blocks.push(parseList(element as HTMLOListElement | HTMLUListElement, warnings, resources, equations, revisionState))
     } else if (/^h[1-6]$/.test(tag)) {
       flushInline()
       const attributes = blockAttributes(element, warnings)
+      const content = parseInlineNodes(Array.from(element.childNodes), resources, warnings, equations, [], undefined, undefined, revisionState)
+      splitOpenRevisionAtBlockEnd(content, revisionState)
       blocks.push({
         type: 'heading',
         level: Number(tag.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6,
         ...attributes,
-        content: parseInlineNodes(Array.from(element.childNodes), resources, warnings, equations),
+        content,
       })
     } else if (tag === 'p') {
       flushInline()
-      blocks.push(...parseParagraphWithBlockEquations(element, warnings, resources, equations))
+      blocks.push(...parseParagraphWithBlockEquations(element, warnings, resources, equations, revisionState))
     } else if (tag === 'blockquote') {
       flushInline()
       const attributes = blockAttributes(element, warnings)
       blocks.push({
         type: 'blockquote',
         ...attributes,
-        content: parseBlocks(element, warnings, resources, equations),
+        content: parseBlocks(element, warnings, resources, equations, revisionState),
       })
     } else {
       const equation = resolveEquation(element, equations, warnings)
@@ -670,7 +930,7 @@ function parseBlocks(
       } else if (blockContainerTags.has(tag)) {
         warnings.value = true
         flushInline()
-        blocks.push(...parseBlocks(element, warnings, resources, equations))
+        blocks.push(...parseBlocks(element, warnings, resources, equations, revisionState))
       } else {
         inlineNodes.push(element)
       }
@@ -688,6 +948,7 @@ function parseImportedNoteItems(
   equations: Readonly<Record<string, ImportedEquation>>,
   notes: DocumentNote[],
   seenIds: Set<string>,
+  revisionState?: RevisionParseState,
 ): void {
   if (!items) return
   for (const item of items) {
@@ -701,7 +962,7 @@ function parseImportedNoteItems(
       'text/html',
     )
     const body = parsed.getElementsByTagName('body').item(0)
-    const content = body ? parseBlocks(body, warnings, resources, equations) : []
+    const content = body ? parseBlocks(body, warnings, resources, equations, revisionState) : []
     notes.push({ id: item.id, content })
   }
 }
@@ -736,6 +997,7 @@ function parseEmbeddedNotes(
   equations: Readonly<Record<string, ImportedEquation>>,
   notes: Record<NoteType, DocumentNote[]>,
   seenIds: Record<NoteType, Set<string>>,
+  revisionState?: RevisionParseState,
 ): void {
   for (const section of sections) {
     const list = childElements(section.element).find((child) => {
@@ -760,9 +1022,14 @@ function parseEmbeddedNotes(
         candidate.hasAttribute('data-awv-note-content') || hasClass(candidate, 'document-note__content'))
       if (!contentContainer) warnings.value = true
       const content = contentContainer
-        ? parseBlocks(contentContainer, warnings, resources, equations)
+        ? parseBlocks(contentContainer, warnings, resources, equations, revisionState)
         : []
-      notes[section.type].push({ id: noteId, content })
+      const itemAttributes = presentationAttributes(item, warnings, false)
+      notes[section.type].push({
+        id: noteId,
+        ...itemAttributes,
+        content,
+      })
     }
   }
 }
@@ -771,22 +1038,32 @@ export function htmlToCanonicalDocument(
   html: string,
   equations: Readonly<Record<string, ImportedEquation>> = {},
   importedNotes: ImportedNotes = {},
+  trackChanges?: ExtractedTrackChanges,
 ): CanonicalDocumentConversion {
   const parsed = new DOMParser().parseFromString(`<html><body>${html}</body></html>`, 'text/html')
   const warnings = { value: false }
+  const revisionState = createRevisionParseState(trackChanges, warnings)
   const imageResources: Record<string, string> = {}
   const body = parsed.getElementsByTagName('body').item(0)
   const embeddedSections = body ? collectEmbeddedNoteSections(body, warnings) : []
+  const noteSections: NoteSectionsMetadata = {}
+  for (const section of embeddedSections) {
+    const sectionAttributes = presentationAttributes(section.element, warnings, false)
+    if (Object.keys(sectionAttributes).length > 0) {
+      noteSections[section.type] = sectionAttributes
+    }
+  }
   for (const section of embeddedSections) {
     section.element.parentNode?.removeChild(section.element)
   }
-  const documentContent = body ? parseBlocks(body, warnings, imageResources, equations) : []
+  const documentContent = body ? parseBlocks(body, warnings, imageResources, equations, revisionState) : []
 
   const notes: Record<NoteType, DocumentNote[]> = { footnote: [], endnote: [] }
   const seenIds: Record<NoteType, Set<string>> = { footnote: new Set(), endnote: new Set() }
-  parseImportedNoteItems(importedNotes.footnotes, warnings, imageResources, equations, notes.footnote, seenIds.footnote)
-  parseImportedNoteItems(importedNotes.endnotes, warnings, imageResources, equations, notes.endnote, seenIds.endnote)
-  parseEmbeddedNotes(embeddedSections, warnings, imageResources, equations, notes, seenIds)
+  parseImportedNoteItems(importedNotes.footnotes, warnings, imageResources, equations, notes.footnote, seenIds.footnote, revisionState)
+  parseImportedNoteItems(importedNotes.endnotes, warnings, imageResources, equations, notes.endnote, seenIds.endnote, revisionState)
+  parseEmbeddedNotes(embeddedSections, warnings, imageResources, equations, notes, seenIds, revisionState)
+  finalizeRevisionState([], revisionState)
 
   return {
     document: {
@@ -798,6 +1075,7 @@ export function htmlToCanonicalDocument(
       content: documentContent,
       footnotes: notes.footnote,
       endnotes: notes.endnote,
+      ...(Object.keys(noteSections).length > 0 ? { noteSections } : {}),
     },
     hasWarnings: warnings.value,
     imageResources,
@@ -913,7 +1191,7 @@ function collectInlineNoteReferences(content: InlineContent[], references: Array
       if (typeof node.noteId === 'string') {
         references.push({ type: node.type === 'footnote-reference' ? 'footnote' : 'endnote', noteId: node.noteId })
       }
-    } else if (node.type === 'hyperlink' && Array.isArray(node.content)) {
+    } else if ((node.type === 'hyperlink' || node.type === 'track-change') && Array.isArray(node.content)) {
       collectInlineNoteReferences(node.content, references)
     }
   }
@@ -1062,6 +1340,49 @@ function imageAttributes(node: InlineImage | ImageBlock, warnings: { value: bool
   return attributes.join(' ')
 }
 
+function renderTrackChange(
+  node: TrackChangeInline,
+  warnings: { value: boolean },
+  imageResources: Record<string, string>,
+  noteState: NoteRenderState,
+): string {
+  const content = Array.isArray(node.content) ? node.content : []
+  if (!Array.isArray(node.content)) warnings.value = true
+  const changeType = parseTrackChangeKind(typeof node.changeType === 'string' ? node.changeType : null)
+  const inner = renderInline(content, warnings, imageResources, noteState)
+  if (!changeType) {
+    warnings.value = true
+    return inner
+  }
+
+  const typeLabels: Record<TrackChangeKind, string> = {
+    insertion: 'Insertion',
+    deletion: 'Deletion',
+    moveFrom: 'Move from',
+    moveTo: 'Move to',
+  }
+  const summaryParts = [typeLabels[changeType]]
+  const metadata: Array<{ key: string; attribute: string; label: string; value: unknown }> = [
+    { key: 'changeId', attribute: 'data-awv-track-change-id', label: 'ID', value: node.changeId },
+    { key: 'author', attribute: 'data-awv-track-author', label: 'Author', value: node.author },
+    { key: 'date', attribute: 'data-awv-track-date', label: 'Date', value: node.date },
+  ]
+  const classValue = `document-revision document-revision--${changeType}`
+  let extraAttributes = ''
+  for (const item of metadata) {
+    if (item.value === undefined || item.value === null) continue
+    if (typeof item.value !== 'string') {
+      warnings.value = true
+      continue
+    }
+    if (item.value.trim().length === 0) continue
+    summaryParts.push(`${item.label}: ${item.value}`)
+    extraAttributes += ` ${item.attribute}="${escapeHtml(item.value)}"`
+  }
+  const summary = summaryParts.join(' · ')
+  return `<span class="${classValue}" data-awv-track-change="${changeType}"${extraAttributes} data-awv-track-tooltip="${escapeHtml(summary)}" title="${escapeHtml(summary)}" tabindex="0" role="note">${inner}</span>`
+}
+
 function renderInline(
   content: InlineContent[],
   warnings: { value: boolean },
@@ -1078,6 +1399,7 @@ function renderInline(
       return '[Unsupported inline content]'
     }
     if (node.type === 'text') return renderTextRun(node, warnings)
+    if (node.type === 'track-change') return renderTrackChange(node, warnings, imageResources, noteState)
     if (node.type === 'hyperlink') {
       const linkedContent = Array.isArray(node.content) ? node.content : []
       if (!Array.isArray(node.content)) warnings.value = true
@@ -1147,9 +1469,16 @@ function extraBookmarkAnchors(ids: string[]): string {
 function blockAttributeMarkup(block: {
   language?: unknown
   direction?: unknown
-}, warnings: { value: boolean }): { directionAttr: string; languageAttr: string; attributes: string } {
+  alignment?: unknown
+}, warnings: { value: boolean }): {
+  directionAttr: string
+  languageAttr: string
+  alignmentAttr: string
+  attributes: string
+} {
   let direction: DocumentDirection | undefined
   let language: string | undefined
+  let alignment: TextAlignment | undefined
   if (block.direction !== undefined) {
     if (typeof block.direction === 'string' && allowedDirections.has(block.direction as DocumentDirection)) {
       direction = block.direction as DocumentDirection
@@ -1161,9 +1490,22 @@ function blockAttributeMarkup(block: {
     if (typeof block.language === 'string' && block.language.trim().length > 0) language = block.language
     else warnings.value = true
   }
+  if (block.alignment !== undefined) {
+    if (typeof block.alignment === 'string' && allowedAlignments.has(block.alignment as TextAlignment)) {
+      alignment = block.alignment as TextAlignment
+    } else {
+      warnings.value = true
+    }
+  }
   const directionAttr = direction ? ` dir="${direction}"` : ''
   const languageAttr = language ? ` lang="${escapeHtml(language)}"` : ''
-  return { directionAttr, languageAttr, attributes: `${directionAttr}${languageAttr}` }
+  const alignmentAttr = alignment ? ` data-awv-align="${alignment}"` : ''
+  return {
+    directionAttr,
+    languageAttr,
+    alignmentAttr,
+    attributes: `${directionAttr}${languageAttr}${alignmentAttr}`,
+  }
 }
 
 function renderBlocks(
@@ -1229,9 +1571,10 @@ function renderBlocks(
         if (!Array.isArray(block.items) || items.length === 0) warnings.value = true
         const itemHtml = items.map((item, index) => {
           if (!item || item.type !== 'list-item') warnings.value = true
+          const itemAttributes = item ? blockAttributeMarkup(item, warnings).attributes : ''
           const inner = item ? renderBlocks(item.content, warnings, imageResources, noteState) : ''
           const extra = index === 0 ? extraBookmarkAnchors(bookmarkIds) : ''
-          return `<li>${extra}${inner || '<p></p>'}</li>`
+          return `<li${itemAttributes}>${extra}${inner || '<p></p>'}</li>`
         }).join('')
         return `<${tag}${start}${attributes}${primaryBookmarkAttribute(bookmarkIds)}>${itemHtml}</${tag}>`
       }
@@ -1263,6 +1606,14 @@ function renderBlocks(
               if (typeof cell.language === 'string' && cell.language.trim().length > 0) cellLanguage = cell.language
               else warnings.value = true
             }
+            let cellAlignment: TextAlignment | undefined
+            if (cell.alignment !== undefined) {
+              if (typeof cell.alignment === 'string' && allowedAlignments.has(cell.alignment as TextAlignment)) {
+                cellAlignment = cell.alignment as TextAlignment
+              } else {
+                warnings.value = true
+              }
+            }
             const spans: string[] = []
             for (const [property, attribute] of [['columnSpan', 'colspan'], ['rowSpan', 'rowspan']] as const) {
               const value = cell[property]
@@ -1277,6 +1628,7 @@ function renderBlocks(
               ...spans,
               ...(cellDirection ? [`dir="${cellDirection}"`] : []),
               ...(cellLanguage ? [`lang="${escapeHtml(cellLanguage)}"`] : []),
+              ...(cellAlignment ? [`data-awv-align="${cellAlignment}"`] : []),
               ...(bookmarkIds[0] ? [`id="${escapeHtml(bookmarkIds[0])}"`] : []),
             ].join(' ')
             const contentHtml = renderBlocks(cell.content, warnings, imageResources, noteState)
@@ -1293,12 +1645,21 @@ function renderBlocks(
   }).join('')
 }
 
+function noteAttributeMarkup(
+  attributes: { language?: unknown; direction?: unknown; alignment?: unknown },
+  warnings: { value: boolean },
+): string {
+  const markup = blockAttributeMarkup(attributes, warnings)
+  return `${markup.directionAttr || ' dir="auto"'}${markup.languageAttr}${markup.alignmentAttr}`
+}
+
 function renderNotesSection(
   type: NoteType,
   notes: DocumentNote[],
   warnings: { value: boolean },
   imageResources: Record<string, string>,
   noteState: NoteRenderState,
+  sectionAttributes?: NoteSectionsMetadata[NoteType],
 ): string {
   if (notes.length === 0) return ''
   const itemHtml = notes.map((note) => {
@@ -1311,11 +1672,13 @@ function renderNotesSection(
       ? `<a class="document-note__backlink" href="#${firstReference}" aria-label="Back to ${label}">${label} ↑</a>`
       : `<span class="document-note__label-text">${label}</span>`
     const contentHtml = renderBlocks(note.content, warnings, imageResources, noteState) || '<p></p>'
-    return `<li class="document-note" id="${target}" data-awv-note="${type}" data-awv-note-type="${type}" data-awv-note-id="${escapeHtml(note.id)}" data-awv-note-number="${number}"${firstReference ? ` data-awv-note-ref="${firstReference}"` : ''} dir="auto"><div class="document-note__label" dir="ltr">${labelHtml}</div><div class="document-note__content" data-awv-note-content>${contentHtml}</div></li>`
+    const itemAttributes = noteAttributeMarkup(note, warnings)
+    return `<li class="document-note" id="${target}" data-awv-note="${type}" data-awv-note-type="${type}" data-awv-note-id="${escapeHtml(note.id)}" data-awv-note-number="${number}"${firstReference ? ` data-awv-note-ref="${firstReference}"` : ''}${itemAttributes}><div class="document-note__label" dir="ltr">${labelHtml}</div><div class="document-note__content" data-awv-note-content>${contentHtml}</div></li>`
   }).join('')
   if (!itemHtml) return ''
   const plural = type === 'footnote' ? 'Footnotes' : 'Endnotes'
-  return `<section class="document-notes document-notes--${type === 'footnote' ? 'footnotes' : 'endnotes'}" data-awv-notes="${type}" dir="auto" aria-label="${plural}"><ol class="document-notes__list">${itemHtml}</ol></section>`
+  const sectionMetadata = noteAttributeMarkup(sectionAttributes ?? {}, warnings)
+  return `<section class="document-notes document-notes--${type === 'footnote' ? 'footnotes' : 'endnotes'}" data-awv-notes="${type}"${sectionMetadata} aria-label="${plural}"><ol class="document-notes__list">${itemHtml}</ol></section>`
 }
 
 export function canonicalDocumentToHtml(
@@ -1333,8 +1696,22 @@ export function canonicalDocumentToHtml(
   const noteState = createNoteRenderState(canonicalDocument, warnings)
   if (!Array.isArray(canonicalDocument.content)) warnings.value = true
   const documentHtml = renderBlocks(canonicalDocument.content, warnings, imageResources, noteState)
-  const footnotesHtml = renderNotesSection('footnote', noteState.notes.footnote, warnings, imageResources, noteState)
-  const endnotesHtml = renderNotesSection('endnote', noteState.notes.endnote, warnings, imageResources, noteState)
+  const footnotesHtml = renderNotesSection(
+    'footnote',
+    noteState.notes.footnote,
+    warnings,
+    imageResources,
+    noteState,
+    canonicalDocument.noteSections?.footnote,
+  )
+  const endnotesHtml = renderNotesSection(
+    'endnote',
+    noteState.notes.endnote,
+    warnings,
+    imageResources,
+    noteState,
+    canonicalDocument.noteSections?.endnote,
+  )
   return {
     html: `${documentHtml}${footnotesHtml}${endnotesHtml}`,
     hasWarnings: warnings.value,

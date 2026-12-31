@@ -1,6 +1,9 @@
 /** Language identifiers use BCP 47 tags, for example `ar` or `en-GB`. */
 export type DocumentDirection = 'rtl' | 'ltr' | 'auto'
 
+/** Logical or physical text alignment; start/end remain logical until rendering. */
+export type TextAlignment = 'left' | 'right' | 'center' | 'justify' | 'start' | 'end'
+
 /** A text style applied to a text run without adding wrapper nodes. */
 export type TextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'superscript' | 'subscript'
 
@@ -63,7 +66,25 @@ export interface EndnoteReference {
   noteId: string
 }
 
-export type InlineContent = TextRun | InlineImage | HyperlinkInline | InlineEquation | FootnoteReference | EndnoteReference
+export type TrackChangeKind = 'insertion' | 'deletion' | 'moveFrom' | 'moveTo'
+
+export interface TrackChangeInline {
+  type: 'track-change'
+  changeType: TrackChangeKind
+  changeId?: string
+  author?: string
+  date?: string
+  content: InlineContent[]
+}
+
+export type InlineContent =
+  | TextRun
+  | InlineImage
+  | HyperlinkInline
+  | InlineEquation
+  | FootnoteReference
+  | EndnoteReference
+  | TrackChangeInline
 
 export interface BlockAttributes {
   bookmarkIds?: string[]
@@ -71,6 +92,8 @@ export interface BlockAttributes {
   language?: string
   /** Omitted blocks inherit the document direction. */
   direction?: DocumentDirection
+  /** Optional alignment independent of direction. */
+  alignment?: TextAlignment
 }
 
 export interface ParagraphBlock extends BlockAttributes {
@@ -84,7 +107,7 @@ export interface HeadingBlock extends BlockAttributes {
   content: InlineContent[]
 }
 
-export interface ListItem {
+export interface ListItem extends BlockAttributes {
   type: 'list-item'
   /** Ordered block content allows nested lists and paragraphs. */
   content: BlockContent[]
@@ -142,9 +165,14 @@ export type BlockContent =
   | ImageBlock
   | EquationBlock
 
-export interface DocumentNote {
+export interface DocumentNote extends BlockAttributes {
   id: string
   content: BlockContent[]
+}
+
+export interface NoteSectionsMetadata {
+  footnote?: BlockAttributes
+  endnote?: BlockAttributes
 }
 
 export interface CanonicalDocumentMetadata {
@@ -162,4 +190,5 @@ export interface CanonicalDocument {
   content: BlockContent[]
   footnotes: DocumentNote[]
   endnotes: DocumentNote[]
+  noteSections?: NoteSectionsMetadata
 }
